@@ -382,75 +382,191 @@ with st.sidebar:
 
     st.markdown("### Configuration")
 
-    api_key = st.text_input(
-        "Football-data.org API key",
-        value=os.getenv("FOOTBALL_DATA_API_KEY", ""),
-        type="password"
+    import hmac
+    import time
+
+    def _pitchiq_secret(name):
+        try:
+            value = st.secrets.get(name, "")
+        except FileNotFoundError:
+            value = ""
+
+        return str(value or os.getenv(name, ""))
+
+    admin_password = _pitchiq_secret("ADMIN_PASSWORD")
+
+    if "_pitchiq_admin_authenticated" not in st.session_state:
+        st.session_state["_pitchiq_admin_authenticated"] = False
+
+    if "_pitchiq_login_retry" not in st.session_state:
+        st.session_state["_pitchiq_login_retry"] = 0.0
+
+    if not admin_password:
+        st.session_state["_pitchiq_admin_authenticated"] = False
+
+    # Bind authentication to the configured password version.
+    import hashlib
+
+    _admin_version = hashlib.sha256(
+        admin_password.encode("utf-8")
+    ).hexdigest()
+
+    is_admin = bool(
+        admin_password
+        and st.session_state["_pitchiq_admin_authenticated"]
+        and st.session_state.get("_pitchiq_admin_version")
+            == _admin_version
     )
 
-    season_start = st.number_input(
-        "Season start",
-        min_value=2026,
-        max_value=2035,
-        value=2026,
-        step=1
-    )
+    if is_admin:
 
-    number_of_matches = st.slider(
-        "Number of predictions",
-        min_value=1,
-        max_value=20,
-        value=10
-    )
+        st.success("Administrator mode")
 
-    save_predictions = st.checkbox(
-        "Save and synchronize predictions",
-        value=False
-    )
+        if st.button("Sign out", key="pitchiq_admin_logout"):
 
-    st.caption(
-        "Refreshing can update historical data even "
-        "when prediction saving is disabled."
-    )
+            for _key in list(st.session_state.keys()):
+                del st.session_state[_key]
 
-    refresh_button = st.button(
-        "Refresh & Predict",
-        type="primary",
-        use_container_width=True
-    )
+            st.rerun()
 
-    st.divider()
+    else:
 
-    if st.button("Load club crests", use_container_width=True):
-        if not api_key.strip():
-            st.warning("Enter your API key first.")
-        else:
-            try:
-                import requests
-                response = requests.get(
-                    "https://api.football-data.org/v4/competitions/PL/teams",
-                    params={"season": int(season_start)},
-                    headers={"X-Auth-Token": api_key.strip()},
-                    timeout=15,
-                    allow_redirects=False,
-                )
-                if response.status_code != 200:
-                    raise ValueError("Crest request unsuccessful")
-                mapping = getattr(data_engine, "team_mapping_v3", {})
-                crests = {}
-                for team in response.json()["teams"]:
-                    url = team.get("crest") or ""
-                    parsed = urlsplit(url)
-                    if parsed.scheme != "https" or parsed.netloc != "crests.football-data.org":
-                        continue
-                    for name in (team.get("name"), team.get("shortName"), mapping.get(team.get("name"))):
-                        if name:
-                            crests[str(name).casefold()] = url
-                st.session_state["club_crests"] = crests
-                st.session_state["crest_season"] = int(season_start)
-                st.success(f"Loaded {len(set(crests.values()))} club crests.")
-            except Exception:
-                st.warning("Crests unavailable. Existing initials remain visible.")
+        st.caption("Public viewing mode")
+
+        with st.expander("Administrator login"):
+
+            if not admin_password:
+
+                st.caption("Administrator login unavailable.")
+
+            else:
+
+                with st.form(
+                    "pitchiq_admin_login",
+                    clear_on_submit=True
+                ):
+
+                    entered_password = st.text_input(
+                        "Administrator password",
+                        type="password"
+                    )
+
+                    login_clicked = st.form_submit_button(
+                        "Sign in",
+                        use_container_width=True
+                    )
+
+                if login_clicked:
+
+                    if time.monotonic() < st.session_state[
+                        "_pitchiq_login_retry"
+                    ]:
+
+                        st.warning("Please wait before retrying.")
+
+                    elif hmac.compare_digest(
+                        entered_password.encode("utf-8"),
+                        admin_password.encode("utf-8")
+                    ):
+
+                        st.session_state[
+                            "_pitchiq_admin_authenticated"
+                        ] = True
+
+                        st.session_state[
+                            "_pitchiq_admin_version"
+                        ] = _admin_version
+
+                        st.rerun()
+
+                    else:
+
+                        st.session_state[
+                            "_pitchiq_login_retry"
+                        ] = time.monotonic() + 5
+
+                        st.error("Incorrect password.")
+
+    api_key = ""
+    refresh_button = False
+    save_predictions = False
+    season_start = 2026
+    number_of_matches = 10
+
+    if is_admin:
+        api_key = _pitchiq_secret("FOOTBALL_DATA_API_KEY")
+
+        if not api_key:
+            api_key = _pitchiq_secret("FOOTBALL_API_KEY")
+
+        if not api_key:
+            st.warning("Server API key is not configured.")
+
+
+        season_start = st.number_input(
+            "Season start",
+            min_value=2026,
+            max_value=2035,
+            value=2026,
+            step=1
+        )
+
+        number_of_matches = st.slider(
+            "Number of predictions",
+            min_value=1,
+            max_value=20,
+            value=10
+        )
+
+        save_predictions = st.checkbox(
+            "Save and synchronize predictions",
+            value=False
+        )
+
+        st.caption(
+            "Refreshing can update historical data even "
+            "when prediction saving is disabled."
+        )
+
+        refresh_button = st.button(
+            "Refresh & Predict",
+            type="primary",
+            use_container_width=True
+        )
+
+        st.divider()
+
+        if st.button("Load club crests", use_container_width=True):
+            if not api_key.strip():
+                st.warning("Enter your API key first.")
+            else:
+                try:
+                    import requests
+                    response = requests.get(
+                        "https://api.football-data.org/v4/competitions/PL/teams",
+                        params={"season": int(season_start)},
+                        headers={"X-Auth-Token": api_key.strip()},
+                        timeout=15,
+                        allow_redirects=False,
+                    )
+                    if response.status_code != 200:
+                        raise ValueError("Crest request unsuccessful")
+                    mapping = getattr(data_engine, "team_mapping_v3", {})
+                    crests = {}
+                    for team in response.json()["teams"]:
+                        url = team.get("crest") or ""
+                        parsed = urlsplit(url)
+                        if parsed.scheme != "https" or parsed.netloc != "crests.football-data.org":
+                            continue
+                        for name in (team.get("name"), team.get("shortName"), mapping.get(team.get("name"))):
+                            if name:
+                                crests[str(name).casefold()] = url
+                    st.session_state["club_crests"] = crests
+                    st.session_state["crest_season"] = int(season_start)
+                    st.success(f"Loaded {len(set(crests.values()))} club crests.")
+                except Exception:
+                    st.warning("Crests unavailable. Existing initials remain visible.")
+
 
     st.caption("MODEL VERSION")
     st.markdown("**V3.0 Ensemble**")
@@ -469,7 +585,200 @@ with st.sidebar:
 # EXECUTE PRODUCTION WORKFLOW
 # ============================================================
 
-if refresh_button:
+
+
+# PITCHIQ_PUBLIC_SNAPSHOT_V1
+
+import snapshot_store as _public_store
+
+_PUBLIC_COLUMNS = [
+    "MatchID",
+    "Home Team",
+    "Away Team",
+    "Home Win (%)",
+    "Draw (%)",
+    "Away Win (%)",
+    "Standard Prediction",
+    "Draw Sensitive Prediction",
+    "Selected Confidence (%)",
+    "Expected Home Goals",
+    "Expected Away Goals",
+    "Most Likely Score",
+    "Over 2.5 Goals (%)",
+    "BTTS (%)",
+    "Kickoff IST",
+    "PublishedUTC",
+    "SnapshotSeason"
+]
+
+
+def _extract_public_dashboard(payload):
+
+    if isinstance(payload, pd.DataFrame):
+        return payload.copy()
+
+    if isinstance(payload, list):
+        if not payload:
+            return pd.DataFrame()
+
+        if all(isinstance(item, dict) for item in payload):
+            frame = pd.DataFrame(payload)
+
+            if "MatchID" in frame.columns:
+                return frame
+
+    if isinstance(payload, dict):
+
+        for key in (
+            "dashboard",
+            "predictions",
+            "records",
+            "matches",
+            "data"
+        ):
+            if key in payload:
+
+                frame = _extract_public_dashboard(
+                    payload[key]
+                )
+
+                if not frame.empty:
+                    return frame
+
+    if isinstance(payload, (tuple, list)):
+
+        for item in payload:
+
+            frame = _extract_public_dashboard(item)
+
+            if not frame.empty:
+                return frame
+
+    return pd.DataFrame()
+
+
+def _prepare_public_snapshot(result, season):
+
+    dashboard = result["dashboard"].copy()
+
+    fixtures = result["refresh"]["fixtures"][
+        ["MatchID", "KickoffUTC", "Status"]
+    ].copy()
+
+    fixtures["KickoffUTC"] = pd.to_datetime(
+        fixtures["KickoffUTC"],
+        utc=True,
+        errors="coerce"
+    )
+
+    assert not fixtures["MatchID"].duplicated().any()
+
+    now = pd.Timestamp.now(tz="UTC")
+
+    fixtures = fixtures.loc[
+        fixtures["Status"].isin(["TIMED", "SCHEDULED"])
+        & fixtures["KickoffUTC"].gt(now)
+    ]
+
+    dashboard = dashboard.loc[
+        dashboard["MatchID"].isin(fixtures["MatchID"])
+    ].copy()
+
+    # Handle empty or fully expired fixture lists safely.
+
+    if dashboard.empty:
+        return pd.DataFrame(columns=_PUBLIC_COLUMNS)
+
+    kickoff_lookup = fixtures.set_index(
+        "MatchID"
+    )["KickoffUTC"]
+
+    dashboard["Kickoff IST"] = (
+        dashboard["MatchID"]
+        .map(kickoff_lookup)
+        .dt.tz_convert("Asia/Kolkata")
+        .map(lambda value: value.isoformat())
+    )
+
+    dashboard["PublishedUTC"] = now.isoformat()
+    dashboard["SnapshotSeason"] = int(season)
+
+    return dashboard[_PUBLIC_COLUMNS].copy()
+
+
+def _read_public_snapshot(season, snapshot_file=None):
+
+    payload = _public_store.load_snapshot(
+        snapshot_file=snapshot_file
+    )
+
+    dashboard = _extract_public_dashboard(payload)
+
+    if dashboard.empty:
+        return pd.DataFrame(), None
+
+    if not set(_PUBLIC_COLUMNS).issubset(dashboard.columns):
+        raise ValueError("Incomplete public snapshot.")
+
+    dashboard = dashboard[_PUBLIC_COLUMNS].copy()
+
+    dashboard["MatchID"] = pd.to_numeric(
+        dashboard["MatchID"],
+        errors="raise"
+    ).astype("int64")
+
+    if dashboard["MatchID"].duplicated().any():
+        raise ValueError("Duplicate public fixture IDs.")
+
+    dashboard["SnapshotSeason"] = pd.to_numeric(
+        dashboard["SnapshotSeason"],
+        errors="coerce"
+    )
+
+    dashboard = dashboard.loc[
+        dashboard["SnapshotSeason"].eq(int(season))
+    ].copy()
+
+    if dashboard.empty:
+        return pd.DataFrame(), None
+
+    dashboard["Kickoff IST"] = pd.to_datetime(
+        dashboard["Kickoff IST"],
+        utc=True,
+        errors="coerce"
+    ).dt.tz_convert("Asia/Kolkata")
+
+    published = pd.to_datetime(
+        dashboard["PublishedUTC"],
+        utc=True,
+        errors="coerce"
+    )
+
+    now = pd.Timestamp.now(tz="UTC")
+
+    dashboard = dashboard.loc[
+        dashboard["Kickoff IST"].gt(now)
+        & published.notna()
+        & published.le(now)
+        & published.lt(dashboard["Kickoff IST"])
+    ].copy()
+
+    if dashboard.empty:
+        return pd.DataFrame(), None
+
+    timestamp = pd.to_datetime(
+        dashboard["PublishedUTC"],
+        utc=True
+    ).max()
+
+    timestamp = timestamp.tz_convert(
+        "Asia/Kolkata"
+    ).strftime("%d %b %Y, %H:%M IST")
+
+    return dashboard, timestamp
+
+
+if is_admin and refresh_button:
 
     if not api_key.strip():
 
@@ -498,6 +807,32 @@ if refresh_button:
                         calibrated=None,
                         save_predictions=save_predictions
                     )
+
+
+                if is_admin:
+                    try:
+                        with get_workflow_lock():
+
+                            _publish_frame = _prepare_public_snapshot(
+                                result,
+                                season_start
+                            )
+
+                            if not _publish_frame.empty:
+
+                                _public_store.save_snapshot(
+                                    _publish_frame,
+                                    _PUBLIC_COLUMNS,
+                                    int(season_start)
+                                )
+
+                                st.success("Public predictions published.")
+
+                    except Exception:
+                        st.warning(
+                            "Predictions generated, but public snapshot "
+                            "publication failed."
+                        )
 
                 st.session_state.workflow_result = result
 
@@ -872,6 +1207,38 @@ if result is not None and not dashboard.empty:
     )
 
 
+# Restore published forecasts for public visitors.
+# Keep actual workflow reports separate.
+
+if not is_admin or dashboard.empty:
+
+    try:
+
+        with get_workflow_lock():
+
+            _published_dashboard, _published_time = (
+                _read_public_snapshot(season_start)
+            )
+
+        if not is_admin or not _published_dashboard.empty:
+
+            dashboard = _published_dashboard.copy()
+
+            st.session_state.last_refresh = (
+                _published_time
+            )
+
+    except Exception:
+
+        if not is_admin:
+            dashboard = pd.DataFrame()
+
+        st.warning(
+            "Published predictions are temporarily unavailable."
+        )
+
+
+
 # ============================================================
 # PAGE 1 — OVERVIEW
 # ============================================================
@@ -922,8 +1289,8 @@ if page == "Overview":
     if dashboard.empty:
 
         st.info(
-            "Use Refresh & Predict in the sidebar "
-            "to generate upcoming match predictions."
+            "No published predictions available. "
+            "Awaiting the next administrator refresh."
         )
 
     else:
@@ -978,7 +1345,7 @@ elif page == "Match Analysis":
 
     if dashboard.empty:
 
-        st.info("Generate predictions from the sidebar first.")
+        st.info("No upcoming published predictions are available.")
 
     else:
 
@@ -1106,8 +1473,8 @@ elif page == "Match Analysis":
             st.progress(float(match["BTTS (%)"]) / 100)
             st.write(f'Yes: {match["BTTS (%)"]:.1f}%  ·  No: {100 - match["BTTS (%)"]:.1f}%')
 
-        render_team_intelligence(match, result["refresh"]["history"])
-        render_comparison(match, result["refresh"]["history"])
+        render_team_intelligence(match, data_engine.load_history_v3())
+        render_comparison(match, data_engine.load_history_v3())
 
         st.subheader("Prediction strategies")
 
