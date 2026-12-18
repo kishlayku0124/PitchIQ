@@ -950,6 +950,28 @@ if is_admin and _pitchiq_cloud_read_mode() and (
             else:
                 st.success("Cloud validation passed. Transaction rolled back; nothing published.")
         except Exception as error:
+            import traceback
+            from pathlib import Path
+
+            frames = traceback.extract_tb(error.__traceback__)
+
+            diagnostic = " -> ".join(
+                f"{Path(frame.filename).name}:{frame.lineno} ({frame.name})"
+                for frame in frames
+            )
+
+            print(
+                f"PITCHIQ CLOUD ERROR: {type(error).__name__}",
+                flush=True
+            )
+            print(diagnostic, flush=True)
+
+            if is_admin:
+                st.code(
+                    f"{type(error).__name__}: {diagnostic}",
+                    language="text"
+                )
+
             # Avoid displaying credentials or arbitrary remote error bodies.
             st.session_state.refresh_error = (
                 f"Cloud refresh failed or could not be confirmed ({type(error).__name__}). "
