@@ -47,6 +47,23 @@ forecasts.
 | Automation | GitHub Actions |
 | League | English Premier League |
 
+## 📸 Application Showcase
+
+### Overview Dashboard
+![Overview](assets/overview.png)
+
+### Match Analysis
+![Match Analysis](assets/match-analysis.png)
+
+### Model Performance
+![Model Performance](assets/model-performance.png)
+
+### Prediction History
+![Prediction History](assets/prediction-history.png)
+
+### System Status
+![System Status](assets/system-status.png)
+
 ## ✨ Key Features
 
 ### Match Forecasting
