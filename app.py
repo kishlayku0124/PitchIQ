@@ -2039,35 +2039,148 @@ elif page == "League Standings":
 elif page == "System Status":
 
     st.title("System Status")
-
-    a, b, c = st.columns(3)
-
-    a.metric(
-        "Historical Database",
-        f"{len(local_history):,}"
+    cloud_mode = _pitchiq_cloud_read_mode()
+    st.caption(
+        "Cloud infrastructure · Published data and refresh health"
+        if cloud_mode else "Local infrastructure · Stored data and refresh health"
     )
 
-    b.metric(
-        "Prediction Database",
-        len(local_predictions)
-    )
+    a, b, c, d = st.columns(4)
+    a.metric("Historical matches", f"{len(local_history):,}")
+    b.metric("Prediction records", f"{len(local_predictions):,}")
+    c.metric("Upcoming predictions", len(dashboard))
+    d.metric("Model version", "3.0")
 
-    c.metric("Model Version", "3.0")
-
-    st.subheader("Historical data")
+    st.subheader("Data & publication")
 
     latest_date = pd.to_datetime(
-        local_history["Date"],
-        errors="coerce"
-    ).max()
+        local_history["Date"], errors="coerce"
+    ).max() if "Date" in local_history.columns else pd.NaT
 
-    st.write("Latest stored match:", latest_date.strftime("%d %B %Y") if pd.notna(latest_date) else "Unavailable")
+    latest_label = (
+        latest_date.strftime("%d %b %Y")
+        if pd.notna(latest_date) else "Unavailable"
+    )
 
-    st.subheader("Live synchronization")
+    if cloud_mode:
+        import cloud_store
+
+        # Read only the publication record for the selected season.
+        # Never render raw metadata, credentials or authorization records.
+        publication_time = None
+        publication_count = None
+        publication_read_ok = False
+        snapshot_time = None
+        snapshot_count = None
+        snapshot_read_ok = False
+
+        def _status_timestamp(value):
+            parsed = pd.to_datetime(value, utc=True, errors="coerce")
+            if pd.isna(parsed) or parsed > pd.Timestamp.now(tz="UTC"):
+                return None
+            return parsed
+
+        def _status_time_label(value):
+            if value is None:
+                return "Unavailable"
+            return value.tz_convert("Asia/Kolkata").strftime(
+                "%d %b %Y · %I:%M %p IST"
+            )
+
+        try:
+            response = cloud_store.cloud_request(
+                "GET", "refresh_metadata",
+                params={
+                    "select": "metadata_key,metadata_value,updated_at",
+                    "metadata_key": f"eq.last_successful_refresh_v3:{int(season_start)}",
+                    "limit": 2,
+                },
+            )
+            rows = response.json()
+            if not isinstance(rows, list) or len(rows) > 1:
+                raise ValueError("Invalid publication metadata")
+            if rows:
+                publication_time = _status_timestamp(rows[0].get("updated_at"))
+                metadata = rows[0].get("metadata_value")
+                if not isinstance(metadata, dict) or publication_time is None:
+                    raise ValueError("Invalid publication metadata")
+                count = metadata.get("prediction_count")
+                if type(count) is int and count >= 0:
+                    publication_count = count
+            publication_read_ok = True
+        except Exception:
+            publication_time = None
+            publication_count = None
+
+        try:
+            # Read the persisted snapshot, not the upcoming-only dashboard.
+            # Publication remains visible even after all fixtures kick off.
+            snapshot = _pitchiq_read_snapshot_payload(season_start)
+            if snapshot is not None:
+                snapshot_time = _status_timestamp(snapshot.get("published_at_utc"))
+                count = snapshot.get("prediction_count")
+                if snapshot_time is None or type(count) is not int or count < 1:
+                    raise ValueError("Invalid snapshot status")
+                snapshot_count = count
+            snapshot_read_ok = True
+        except Exception:
+            snapshot_time = None
+            snapshot_count = None
+
+        left, right = st.columns(2)
+
+        with left:
+            st.caption("LATEST STORED MATCH")
+            st.markdown(f"**{latest_label}**")
+            st.caption("LAST SUCCESSFUL CLOUD PUBLICATION")
+            st.markdown(f"**{_status_time_label(publication_time)}**")
+            st.caption("PUBLISHED SNAPSHOT")
+            st.markdown(f"**{_status_time_label(snapshot_time)}**")
+
+        with right:
+            st.caption("PUBLISHED PREDICTIONS")
+            st.markdown(f"**{snapshot_count if snapshot_count is not None else 'Unavailable'}**")
+            st.caption("STORAGE")
+            st.markdown("**Supabase · PostgreSQL**")
+            st.caption("REFRESH SCHEDULE")
+            st.markdown("**Every 6 hours · GitHub Actions**")
+
+        st.subheader("Cloud health")
+        st.success("Historical and prediction data loaded from Supabase.")
+
+        if not publication_read_ok or not snapshot_read_ok:
+            st.warning("Publication status could not be fully checked. Stored data may still be available.")
+        elif publication_time is None or snapshot_time is None:
+            st.info("No confirmed cloud publication for the selected season.")
+        elif publication_count is not None and publication_count != snapshot_count:
+            st.warning("Publication and snapshot counts differ. Refresh status is not confirmed.")
+        else:
+            age = pd.Timestamp.now(tz="UTC") - publication_time
+            hours = age.total_seconds() / 3600
+            if hours <= 12:
+                st.success(f"Published snapshot available · last successful publication {hours:.1f} hours ago.")
+            else:
+                st.warning(f"Published snapshot available · last successful publication {hours:.1f} hours ago. Refresh may be delayed.")
+            if dashboard.empty:
+                st.info("No currently upcoming fixtures in the published snapshot.")
+
+        st.caption(
+            "Publication time comes from persistent database metadata. "
+            "The schedule is the configured cadence, not a live check of GitHub Actions, "
+            "the football API or the latest attempted refresh. "
+            "Freshness warning threshold: 12 hours."
+        )
+
+    else:
+        st.write("Latest stored match:", latest_label)
+        st.caption("Storage: local files")
+        if st.session_state.last_refresh:
+            st.write("Last published snapshot:", st.session_state.last_refresh)
 
     if result is None:
 
-        st.info("No live refresh performed in this session.")
+        if not cloud_mode and is_admin:
+            st.info("No local refresh performed in this session.")
 
     else:
 
