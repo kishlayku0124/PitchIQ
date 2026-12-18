@@ -2,6 +2,15 @@ name: PitchIQ V3 Cloud Refresh
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Refresh execution mode
+        required: true
+        default: validate
+        type: choice
+        options:
+          - validate
+          - publish
 
 permissions:
   contents: read
@@ -11,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  validate:
+  refresh:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -31,11 +40,13 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
 
-      - name: Validate cloud refresh
+      - name: Execute cloud refresh
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
+          PITCHIQ_SCHEDULER_TOKEN: ${{ secrets.PITCHIQ_SCHEDULER_TOKEN }}
+          PITCHIQ_REFRESH_MODE: ${{ inputs.mode }}
           PITCHIQ_STORAGE_MODE: "cloud"
           PITCHIQ_ENABLE_PRODUCTION_REFRESH: "false"
         run: python scheduled_refresh.py
