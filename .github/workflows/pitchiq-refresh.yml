@@ -1,6 +1,8 @@
 name: PitchIQ V3 Cloud Refresh
 
 on:
+  schedule:
+    - cron: '45 0,6,12,18 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -46,7 +48,7 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
           PITCHIQ_SCHEDULER_TOKEN: ${{ secrets.PITCHIQ_SCHEDULER_TOKEN }}
-          PITCHIQ_REFRESH_MODE: ${{ inputs.mode }}
+          PITCHIQ_REFRESH_MODE: ${{ github.event_name == 'schedule' && 'publish' || inputs.mode }}
           PITCHIQ_STORAGE_MODE: "cloud"
           PITCHIQ_ENABLE_PRODUCTION_REFRESH: "false"
         run: python scheduled_refresh.py
