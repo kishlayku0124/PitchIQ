@@ -38,9 +38,11 @@ def configure_pipeline_v3(api_key=None, history=None):
     data_engine.configure_history_v3(history)
 
 
-def refresh_database_v3(season_start=2026):
+def refresh_database_v3(season_start=2026, *, history_override=None, persist_history=True):
     return data_engine.refresh_database_v3(
-        season_start=season_start
+        season_start=season_start,
+        history_override=history_override,
+        persist_history=persist_history
     )
 
 
@@ -69,7 +71,10 @@ def predict_features_v3(features, calibrated=None):
 def run_prediction_pipeline_v3(
     number_of_matches=10,
     season_start=2026,
-    calibrated=None
+    calibrated=None,
+    *,
+    history_override=None,
+    persist_history=True
 ):
 
     start_time = time.time()
@@ -89,7 +94,9 @@ def run_prediction_pipeline_v3(
     print("\n[1/4] Refreshing historical database...")
 
     refresh = refresh_database_v3(
-        season_start=season_start
+        season_start=season_start,
+        history_override=history_override,
+        persist_history=persist_history
     )
 
     # STEP 2: Reconstruct features

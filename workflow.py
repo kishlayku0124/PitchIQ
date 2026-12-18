@@ -494,8 +494,12 @@ def summarize_workflow_analytics_v3(history):
 
 def _finalize_workflow_v3(
     pipeline_output,
-    save_predictions=False
+    save_predictions=False,
+    *,
+    prediction_history_override=None
 ):
+    if prediction_history_override is not None and save_predictions:
+        raise ValueError("External prediction history cannot be saved locally.")
 
     dashboard = pipeline_output["dashboard"].copy(deep=True)
 
@@ -555,6 +559,8 @@ def _finalize_workflow_v3(
 
         original_history = (
             data_engine.load_prediction_history_v3()
+            if prediction_history_override is None
+            else prediction_history_override.copy(deep=True)
         )
 
         synchronized_history, result_report = (
@@ -693,9 +699,15 @@ def run_football_workflow_v3(
     number_of_matches=10,
     season_start=2026,
     calibrated=None,
-    save_predictions=False
+    save_predictions=False,
+    *,
+    history_override=None,
+    persist_history=True,
+    prediction_history_override=None
 ):
 
+    if save_predictions and (history_override is not None or prediction_history_override is not None or not persist_history):
+        raise ValueError("Cloud workflow cannot save predictions locally.")
     if (
         isinstance(number_of_matches, bool)
         or not isinstance(number_of_matches, int)
@@ -715,12 +727,15 @@ def run_football_workflow_v3(
     pipeline_output = pipeline.run_prediction_pipeline_v3(
         number_of_matches=number_of_matches,
         season_start=season_start,
-        calibrated=calibrated
+        calibrated=calibrated,
+        history_override=history_override,
+        persist_history=persist_history
     )
 
     result = _finalize_workflow_v3(
         pipeline_output=pipeline_output,
-        save_predictions=save_predictions
+        save_predictions=save_predictions,
+        prediction_history_override=prediction_history_override
     )
 
     result["report"]["Season"] = (

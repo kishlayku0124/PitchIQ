@@ -845,7 +845,12 @@ def process_latest_csv_v3(raw_data, season_start=2026):
     return data
 
 
-def refresh_database_v3(season_start=2026):
+def refresh_database_v3(season_start=2026, *, history_override=None, persist_history=True):
+
+    if type(persist_history) is not bool:
+        raise TypeError("persist_history must be boolean.")
+    if history_override is not None and persist_history:
+        raise ValueError("External history cannot be saved into the local database.")
 
     start_time = time.time()
 
@@ -856,7 +861,24 @@ def refresh_database_v3(season_start=2026):
 
     # STEP 1: Load existing historical database
 
-    history = load_history_v3()
+    if history_override is None:
+        history = load_history_v3()
+    else:
+        required = [
+            "Date", "HomeTeam", "AwayTeam", "HTHG", "HTAG", "HTR",
+            "FTHG", "FTAG", "FTR", "HS", "AS", "HST", "AST",
+            "HC", "AC", "HY", "AY", "Season"
+        ]
+        if not isinstance(history_override, pd.DataFrame):
+            raise TypeError("External history must be a DataFrame.")
+        if list(history_override.columns) != required:
+            raise ValueError("External history schema mismatch.")
+        history = history_override.copy(deep=True)
+        history["Date"] = pd.to_datetime(history["Date"], errors="raise")
+        if history.empty or history.isna().any().any():
+            raise ValueError("Incomplete external history.")
+        if history.duplicated(["Season", "HomeTeam", "AwayTeam"]).any():
+            raise ValueError("Duplicate external historical matches.")
 
     print("\n[1/5] Historical database loaded")
     print("Existing matches:", len(history))
@@ -941,7 +963,7 @@ def refresh_database_v3(season_start=2026):
     if not pending_statistics.empty:
         print("\nWARNING: Historical statistics are pending.")
 
-        display(
+        print(
             pending_statistics[
                 [
                     "Date",
@@ -950,7 +972,7 @@ def refresh_database_v3(season_start=2026):
                     "HomeGoals",
                     "AwayGoals"
                 ]
-            ]
+            ].to_string(index=False)
         )
 
     # Never silently ignore unmatched CSV records
@@ -1092,7 +1114,7 @@ def refresh_database_v3(season_start=2026):
 
     save_report = None
 
-    if changes_detected:
+    if changes_detected and persist_history:
 
         save_report = save_history_v3(
             updated_history
@@ -1100,14 +1122,18 @@ def refresh_database_v3(season_start=2026):
 
         print("\n[5/5] Updated database saved")
 
+    elif not persist_history:
+        print("\n[5/5] In-memory history ready")
+        print("Local database write disabled")
+
     else:
 
         print("\n[5/5] No changes detected")
         print("Database write skipped")
 
-    # Final validation
+    # Final validation: cloud mode does not reload the local database.
 
-    saved_history = load_history_v3()
+    saved_history = load_history_v3() if persist_history else updated_history.copy(deep=True)
 
     pd.testing.assert_frame_equal(
         updated_history.reset_index(drop=True),

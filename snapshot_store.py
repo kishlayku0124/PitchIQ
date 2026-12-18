@@ -21,18 +21,12 @@ SNAPSHOT_FILE = (
 SNAPSHOT_VERSION = 1
 
 
-def save_snapshot(
+def build_snapshot_payload(
     dashboard,
     public_columns,
-    season_start,
-    snapshot_file=None
+    season_start
 ):
-
-    path = (
-        Path(snapshot_file)
-        if snapshot_file is not None
-        else SNAPSHOT_FILE
-    )
+    """Build a snapshot in memory without writing to disk."""
 
     if not isinstance(dashboard, pd.DataFrame):
         raise TypeError("Dashboard must be a DataFrame.")
@@ -86,9 +80,57 @@ def save_snapshot(
     if public_dashboard["MatchID"].duplicated().any():
         raise ValueError("Duplicate match IDs.")
 
-    published_at = datetime.now(
-        timezone.utc
-    ).isoformat()
+    if "PublishedUTC" in dashboard.columns:
+
+        _publication_values = dashboard["PublishedUTC"]
+
+        if _publication_values.empty:
+            raise ValueError(
+                "Cannot reuse timestamp from an empty dashboard."
+            )
+
+        if _publication_values.isna().any():
+            raise ValueError(
+                "Dashboard contains missing publication timestamps."
+            )
+
+        _parsed_publication = []
+
+        for _value in _publication_values:
+
+            _timestamp = pd.Timestamp(_value)
+
+            if pd.isna(_timestamp):
+                raise ValueError(
+                    "Invalid publication timestamp."
+                )
+
+            if _timestamp.tzinfo is None:
+                raise ValueError(
+                    "Publication timestamp must be timezone-aware."
+                )
+
+            _parsed_publication.append(
+                _timestamp.tz_convert("UTC")
+            )
+
+        if len(set(_parsed_publication)) != 1:
+            raise ValueError(
+                "Dashboard publication timestamps are inconsistent."
+            )
+
+        published_at = _parsed_publication[0].isoformat()
+
+        # Serialize the exact same ISO timestamp as a string. Pandas
+        # otherwise defaults to millisecond precision for datetime columns.
+        if "PublishedUTC" in public_dashboard.columns:
+            public_dashboard["PublishedUTC"] = published_at
+
+    else:
+
+        published_at = datetime.now(
+            timezone.utc
+        ).isoformat()
 
     payload = {
         "snapshot_version": SNAPSHOT_VERSION,
@@ -105,6 +147,25 @@ def save_snapshot(
             )
         )
     }
+
+    return payload
+
+
+def save_snapshot(
+    dashboard,
+    public_columns,
+    season_start,
+    snapshot_file=None
+):
+    path = (
+        Path(snapshot_file)
+        if snapshot_file is not None
+        else SNAPSHOT_FILE
+    )
+
+    payload = build_snapshot_payload(
+        dashboard, public_columns, season_start
+    )
 
     path.parent.mkdir(
         parents=True,
@@ -155,8 +216,8 @@ def save_snapshot(
 
     return {
         "saved": True,
-        "prediction_count": len(public_dashboard),
-        "published_at_utc": published_at
+        "prediction_count": payload["prediction_count"],
+        "published_at_utc": payload["published_at_utc"]
     }
 
 

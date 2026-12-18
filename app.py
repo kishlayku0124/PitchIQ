@@ -325,14 +325,93 @@ def style_chart(fig):
     return fig
 
 
+
+# ==================================================
+# PITCHIQ CLOUD READ CONFIGURATION
+# ==================================================
+
+def _pitchiq_cloud_read_mode():
+    import os
+
+    return (
+        os.getenv("PITCHIQ_STORAGE_MODE", "local")
+        .strip()
+        .lower()
+        == "cloud"
+    )
+
+
+def _pitchiq_read_history():
+    if _pitchiq_cloud_read_mode():
+        import cloud_adapter
+
+        return cloud_adapter.load_cloud_history_v3()
+
+    return data_engine.load_history_v3()
+
+
+def _pitchiq_read_predictions():
+    if _pitchiq_cloud_read_mode():
+        import cloud_adapter
+
+        return (
+            cloud_adapter
+            .load_cloud_prediction_history_v3()
+        )
+
+    return data_engine.load_prediction_history_v3()
+
+
+def _pitchiq_read_snapshot_payload(
+    season,
+    snapshot_file=None
+):
+    if (
+        snapshot_file is not None
+        or not _pitchiq_cloud_read_mode()
+    ):
+        return _public_store.load_snapshot(
+            snapshot_file=snapshot_file
+        )
+
+    import cloud_store
+
+    records = cloud_store.read_cloud_records(
+        "published_snapshots",
+        page_size=100
+    )
+
+    selected = [
+        row for row in records
+        if int(row["season_start"]) == int(season)
+    ]
+
+    if not selected:
+        return None
+
+    if len(selected) != 1:
+        raise ValueError(
+            "Duplicate cloud snapshot detected."
+        )
+
+    payload = selected[0]["snapshot_data"]
+
+    if not isinstance(payload, dict):
+        raise ValueError(
+            "Invalid cloud snapshot payload."
+        )
+
+    return payload
+
+
 def load_local_data():
 
     with get_workflow_lock():
 
-        history = data_engine.load_history_v3()
+        history = _pitchiq_read_history()
 
         predictions = (
-            data_engine.load_prediction_history_v3()
+            _pitchiq_read_predictions()
         )
 
     performance = (
@@ -489,6 +568,8 @@ with st.sidebar:
 
     api_key = ""
     refresh_button = False
+    cloud_commit_requested = False
+    cloud_confirm = False
     save_predictions = False
     season_start = 2026
     number_of_matches = 10
@@ -503,13 +584,16 @@ with st.sidebar:
             st.warning("Server API key is not configured.")
 
 
-        season_start = st.number_input(
-            "Season start",
-            min_value=2026,
-            max_value=2035,
-            value=2026,
-            step=1
-        )
+        if _pitchiq_cloud_read_mode():
+            st.caption("Season: 2026/27")
+        else:
+            season_start = st.number_input(
+                "Season start",
+                min_value=2026,
+                max_value=2035,
+                value=2026,
+                step=1
+            )
 
         number_of_matches = st.slider(
             "Number of predictions",
@@ -518,21 +602,43 @@ with st.sidebar:
             value=10
         )
 
-        save_predictions = st.checkbox(
-            "Save and synchronize predictions",
-            value=False
-        )
+        if _pitchiq_cloud_read_mode():
+            st.caption("Cloud-first refresh. Validation rolls back all changes.")
+            refresh_button = st.button(
+                "Validate cloud refresh",
+                type="primary",
+                use_container_width=True
+            )
+            if os.getenv("PITCHIQ_ENABLE_PRODUCTION_REFRESH") == "true":
+                cloud_confirm = st.checkbox(
+                    "Confirm publication to the cloud database",
+                    value=False,
+                    key="pitchiq_confirm_cloud_publication"
+                )
+                cloud_commit_requested = st.button(
+                    "Publish cloud refresh",
+                    disabled=not cloud_confirm,
+                    use_container_width=True
+                )
+                st.caption("Publication also requires the database authorization gate.")
+            else:
+                st.info("Production publication is disabled.")
+        else:
+            save_predictions = st.checkbox(
+                "Save and synchronize predictions",
+                value=False
+            )
 
-        st.caption(
-            "Refreshing can update historical data even "
-            "when prediction saving is disabled."
-        )
+            st.caption(
+                "Refreshing can update historical data even "
+                "when prediction saving is disabled."
+            )
 
-        refresh_button = st.button(
-            "Refresh & Predict",
-            type="primary",
-            use_container_width=True
-        )
+            refresh_button = st.button(
+                "Refresh & Predict",
+                type="primary",
+                use_container_width=True
+            )
 
         st.divider()
 
@@ -708,9 +814,7 @@ def _prepare_public_snapshot(result, season):
 
 def _read_public_snapshot(season, snapshot_file=None):
 
-    payload = _public_store.load_snapshot(
-        snapshot_file=snapshot_file
-    )
+    payload = _pitchiq_read_snapshot_payload(season, snapshot_file=snapshot_file)
 
     dashboard = _extract_public_dashboard(payload)
 
@@ -778,7 +882,81 @@ def _read_public_snapshot(season, snapshot_file=None):
     return dashboard, timestamp
 
 
-if is_admin and refresh_button:
+
+if is_admin and _pitchiq_cloud_read_mode() and (
+    refresh_button or cloud_commit_requested
+):
+    # Never display or cache an unpublished pipeline dashboard.
+    st.session_state.pop("cloud_refresh_diagnostics", None)
+    st.session_state.workflow_result = None
+    st.session_state.refresh_error = None
+
+    if not api_key.strip():
+        st.session_state.refresh_error = "Server football API key is not configured."
+    elif cloud_commit_requested and (
+        refresh_button or not cloud_confirm
+        or os.getenv("PITCHIQ_ENABLE_PRODUCTION_REFRESH") != "true"
+    ):
+        st.session_state.refresh_error = "Publication authorization is missing."
+    else:
+        try:
+            import cloud_runtime
+
+            with st.spinner("Validating cloud data and generating predictions..."):
+                with get_workflow_lock():
+                    cloud_result = cloud_runtime.run_cloud_runtime_v3(
+                        api_key=api_key.strip(),
+                        number_of_matches=int(number_of_matches),
+                        season_start=int(season_start),
+                        calibrated=None,
+                        dry_run=not cloud_commit_requested,
+                        confirm_write=cloud_commit_requested
+                    )
+
+            atomic_report = cloud_result["report"]
+            if not (
+                atomic_report.get("success") is True
+                and atomic_report.get("dry_run") is (not cloud_commit_requested)
+                and atomic_report.get("rolled_back") is (not cloud_commit_requested)
+                and atomic_report.get("production_writes_enabled") is cloud_commit_requested
+                and cloud_result.get("committed") is cloud_commit_requested
+            ):
+                raise RuntimeError("Unexpected cloud transaction report.")
+
+            # Retain only diagnostics; dashboard data is re-read from storage.
+            fresh_workflow = cloud_result["workflow"]
+            cloud_report = dict(fresh_workflow["report"])
+            for name in ("New Predictions Saved", "Prediction Writes Enabled"):
+                if name in cloud_report:
+                    cloud_report["Local " + name] = cloud_report.pop(name)
+            cloud_report["Storage Mode"] = "cloud"
+            cloud_report["Cloud Operation"] = (
+                "Committed" if cloud_commit_requested else "Dry run (rolled back)"
+            )
+            st.session_state.cloud_refresh_diagnostics = {
+                "refresh": {
+                    "report": dict(fresh_workflow["refresh"]["report"]),
+                    "sync_report": dict(fresh_workflow["refresh"]["sync_report"])
+                },
+                "report": cloud_report,
+                "save_report": dict(fresh_workflow["save_report"]),
+                "cloud_atomic_report": dict(atomic_report),
+                "cloud_summary": dict(cloud_result["summary"]),
+                "committed": cloud_commit_requested,
+            }
+
+            if cloud_commit_requested:
+                st.success("Cloud transaction committed. Reading the published dashboard.")
+            else:
+                st.success("Cloud validation passed. Transaction rolled back; nothing published.")
+        except Exception as error:
+            # Avoid displaying credentials or arbitrary remote error bodies.
+            st.session_state.refresh_error = (
+                f"Cloud refresh failed or could not be confirmed ({type(error).__name__}). "
+                "Check database state before retrying."
+            )
+
+if is_admin and refresh_button and not _pitchiq_cloud_read_mode():
 
     if not api_key.strip():
 
@@ -874,17 +1052,23 @@ try:
 
 except Exception:
 
-    st.error(
-        "Unable to load the local databases. "
-        "Check the project files and paths."
-    )
+    if _pitchiq_cloud_read_mode():
+        st.error("Unable to load cloud data. Check server configuration and connectivity.")
+    else:
+        st.error(
+            "Unable to load the local databases. "
+            "Check the project files and paths."
+        )
 
     st.stop()
 
 
-result = st.session_state.workflow_result
+if _pitchiq_cloud_read_mode():
+    result = st.session_state.get("cloud_refresh_diagnostics") if is_admin else None
+else:
+    result = st.session_state.workflow_result if is_admin else None
 
-if result is not None:
+if not _pitchiq_cloud_read_mode() and result is not None:
 
     dashboard = result["dashboard"].copy()
 
@@ -900,7 +1084,7 @@ performance = local_performance
 analytics = local_analytics
 
 
-if st.session_state.refresh_error:
+if is_admin and st.session_state.refresh_error:
 
     st.error(
         "Refresh failed: "
@@ -1170,7 +1354,7 @@ def render_match_card(row):
 # FILTER CURRENTLY UPCOMING SNAPSHOT FIXTURES
 # ============================================================
 
-if result is not None and not dashboard.empty:
+if not _pitchiq_cloud_read_mode() and result is not None and not dashboard.empty:
 
     fixture_times = result["refresh"]["fixtures"][
         ["MatchID", "KickoffUTC", "Status"]
@@ -1210,7 +1394,7 @@ if result is not None and not dashboard.empty:
 # Restore published forecasts for public visitors.
 # Keep actual workflow reports separate.
 
-if not is_admin or dashboard.empty:
+if _pitchiq_cloud_read_mode() or not is_admin or dashboard.empty:
 
     try:
 
@@ -1220,7 +1404,7 @@ if not is_admin or dashboard.empty:
                 _read_public_snapshot(season_start)
             )
 
-        if not is_admin or not _published_dashboard.empty:
+        if _pitchiq_cloud_read_mode() or not is_admin or not _published_dashboard.empty:
 
             dashboard = _published_dashboard.copy()
 
@@ -1230,8 +1414,9 @@ if not is_admin or dashboard.empty:
 
     except Exception:
 
-        if not is_admin:
+        if _pitchiq_cloud_read_mode() or not is_admin:
             dashboard = pd.DataFrame()
+            st.session_state.last_refresh = None
 
         st.warning(
             "Published predictions are temporarily unavailable."
@@ -1473,8 +1658,8 @@ elif page == "Match Analysis":
             st.progress(float(match["BTTS (%)"]) / 100)
             st.write(f'Yes: {match["BTTS (%)"]:.1f}%  ·  No: {100 - match["BTTS (%)"]:.1f}%')
 
-        render_team_intelligence(match, data_engine.load_history_v3())
-        render_comparison(match, data_engine.load_history_v3())
+        render_team_intelligence(match, _pitchiq_read_history())
+        render_comparison(match, _pitchiq_read_history())
 
         st.subheader("Prediction strategies")
 
@@ -1896,6 +2081,16 @@ elif page == "System Status":
                 "Some records are awaiting verification."
             )
 
+        if _pitchiq_cloud_read_mode() and is_admin:
+            st.subheader("Cloud transaction")
+            if result["committed"]:
+                st.success("Cloud transaction committed.")
+            else:
+                st.info("Dry run rolled back. The dashboard shows only the published cloud snapshot.")
+            st.json(result["cloud_summary"])
+            with st.expander("Atomic execution report"):
+                st.json(result["cloud_atomic_report"])
+
         st.subheader("Workflow report")
 
         report = pd.DataFrame(
@@ -1925,8 +2120,10 @@ elif page == "System Status":
 
             st.write(sync)
 
-        with st.expander("Prediction storage report"):
-
+        with st.expander(
+            "Local prediction storage report" if _pitchiq_cloud_read_mode()
+            else "Prediction storage report"
+        ):
             st.write(result["save_report"])
 
 
